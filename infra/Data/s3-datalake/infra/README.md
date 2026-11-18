@@ -72,12 +72,10 @@ python -m unittest tests.test_dashboard_jobs -v
 Este Terraform lê os três buckets criados pelo módulo `../buckets`, cria os
 Glue Jobs, os triggers, os crawlers e o workgroup Athena. Para contas AWS
 Academy, ele reutiliza a role existente `LabRole` por meio de `data` e não cria
-nem altera IAM roles. As Lambdas são gerenciadas nos módulos
-`infra/Data/aws-lambda-dados-no-show` e
-`infra/Data/aws-lambda-dados-sql`. O bucket de artefatos
-`code-artifact-bucket-studio-essencia` é preexistente e está fixado nos módulos
-Terraform; ele não é criado nem recebe upload pelo Terraform. Os scripts Python,
-o schema e os pacotes Lambda devem ser publicados nele por `deploy.sh`.
+nem altera IAM roles. As Lambdas, suas configurações VPC e agendamentos são
+gerenciados por `infra/cloudformation.yml`. O bucket de artefatos
+`code-artifact-bucket-studio-essencia` é preexistente; os scripts Python, o
+schema e os pacotes Lambda são publicados nele por `deploy.sh`.
 
 Prática recomendada para produção:
 
@@ -85,21 +83,50 @@ Prática recomendada para produção:
 - Usar GitHub Actions com OIDC para assumir uma role AWS de deploy, sem chaves
   AWS permanentes em secrets.
 - Publicar os arquivos Glue no bucket de artefatos antes de executar os Jobs.
-- Empacotar a Lambda em ZIP e usar `aws lambda update-function-code` no pipeline.
+- Empacotar a Lambda em ZIP e atualizar o stack CloudFormation com chaves S3
+  versionadas no pipeline.
 - Usar artefatos versionados por commit, restringir acesso ao bucket e manter
   logs de deploy. Terraform não deve ser usado para atualizar o código.
 
-Antes do primeiro `terraform apply`, execute `deploy.sh` com Bash (Git Bash ou
-WSL) para publicar os dois ZIPs iniciais, os scripts Glue e o schema. Aplique
-`infra/Data/s3-datalake/infra` e use o output `bronze_bucket_name` ao aplicar
-`infra/Data/aws-lambda-dados-no-show` e `infra/Data/aws-lambda-dados-sql`.
-Configure `spring_api_base_url` no módulo no-show. No módulo SQL, informe
-`db_host`, `db_name`, `db_user` e `db_password`; o segredo é sensível no Terraform,
-mas continua armazenado no state, portanto use backend remoto criptografado e
-nunca versione `tfvars` com a senha. Para MySQL privado, informe também
-`vpc_subnet_ids` e `vpc_security_group_ids`, e assegure que a role Lambda possa
-criar interfaces de rede e acessar o bucket Bronze. Após a criação, `deploy.sh`
-atualiza o código das duas Lambdas sem `terraform apply`.
+Antes da migração, execute `deploy.sh` com Bash (Git Bash ou WSL) para publicar
+os ZIPs, scripts Glue e schema. Aplique os módulos `../buckets` e `infra` e
+anote o output `bronze_bucket_name`.
+
+As Lambdas antigas ainda estão no state local dos dois diretórios
+`aws-lambda-dados-*`. Para o corte escolhido, primeiro confira o plano e aplique
+a remoção dos recursos legados em cada diretório; isso apaga as funções e os
+agendamentos atuais e causa uma breve interrupção:
+
+```powershell
+Set-Location ..\..\aws-lambda-dados-no-show
+terraform plan
+terraform apply
+
+Set-Location ..\aws-lambda-dados-sql
+terraform plan
+terraform apply
+```
+
+Confirme no plano que serão removidas somente as quatro entradas Lambda/
+EventBridge do state. Depois, atualize o stack `infra/cloudformation.yml` com
+`BronzeBucketName` (output do módulo de buckets) e `DatabasePassword` (senha
+atual do MySQL). Os demais parâmetros usam defaults; verifique especialmente
+`LambdaExecutionRoleArn` e os caminhos dos ZIPs. O stack cria as subnets
+privadas, NAT Gateway e as duas Lambdas com seus schedules. O NAT Gateway na AZ
+`us-east-1a` tem custo por hora e por tráfego; confirme que a conta AWS Academy
+permite criar NAT Gateways e Elastic IPs.
+
+A role Lambda precisa permitir logs, criação/gerenciamento de interfaces de
+rede (`AWSLambdaVPCAccessExecutionRole`) e acesso ao bucket Bronze. O host
+MySQL só aceita 3306 do Security Group das Lambdas. Para instâncias existentes,
+altere manualmente o bind MySQL para `0.0.0.0:3306:3306` e recrie o serviço/
+container; o UserData atualizado não é reexecutado automaticamente.
+
+Após a migração, não volte a aplicar os diretórios Terraform das Lambdas. Para
+atualizar o código, rode `deploy.sh`: ele publica ZIPs com chaves versionadas e
+mostra `NoShowLambdaCodeS3Key` e `SqlLambdaCodeS3Key`. Atualize esses dois
+parâmetros no stack para que CloudFormation implante os novos pacotes; o script
+não atualiza mais funções diretamente pela API Lambda.
 
 Como a conta AWS Academy nega `s3:GetBucketObjectLockConfiguration`, este
 módulo não cria nem gerencia os buckets. Execute primeiro o módulo
@@ -157,27 +184,6 @@ terraform output
 
 Set-Location ..\infra
 $env:TF_VAR_bucket_suffix = "q0vep5"
-terraform init
-terraform plan
-terraform apply
-```
-
-Depois, aplique os dois módulos Lambda com o nome do bucket Bronze obtido acima:
-
-```powershell
-Set-Location ..\..\aws-lambda-dados-no-show
-$env:TF_VAR_bronze_bucket_name = "<nome-do-bucket-bronze>"
-$env:TF_VAR_spring_api_base_url = "https://api.exemplo.com"
-terraform init
-terraform plan
-terraform apply
-
-Set-Location ..\aws-lambda-dados-sql
-$env:TF_VAR_bronze_bucket_name = "<nome-do-bucket-bronze>"
-$env:TF_VAR_db_host = "<host-mysql>"
-$env:TF_VAR_db_name = "studiomanydb"
-$env:TF_VAR_db_user = "<usuario-somente-leitura>"
-# Configure TF_VAR_db_password por um secret manager/CI seguro, sem salvar em tfvars.
 terraform init
 terraform plan
 terraform apply

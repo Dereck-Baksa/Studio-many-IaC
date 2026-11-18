@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 SCRIPT_PATH = (
     Path(__file__).resolve().parents[1]
     / "lambda_function"
-    / "ingestao_sql_s3.py"
+    / "lambda_function.py"
 )
 
 
@@ -140,7 +140,7 @@ class IngestaoSqlS3Tests(unittest.TestCase):
         self.assertIn("`id`, `nome`", cursor.query)
         self.assertNotIn("total_no_shows", cursor.query)
 
-    def test_main_connects_on_3307_and_uploads_daily_json(self):
+    def test_main_connects_on_3306_and_uploads_daily_json(self):
         collected_at = datetime(
             2026,
             10,
@@ -177,7 +177,7 @@ class IngestaoSqlS3Tests(unittest.TestCase):
 
             collector.main()
 
-        self.assertEqual(connect.call_args.kwargs["port"], 3307)
+        self.assertEqual(connect.call_args.kwargs["port"], 3306)
         self.assertEqual(connect.call_args.kwargs["database"], "studiomanydb")
         connection.close.assert_called_once_with()
         self.assertEqual(s3.put_object.call_count, 2)

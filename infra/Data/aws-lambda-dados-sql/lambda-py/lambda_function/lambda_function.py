@@ -86,7 +86,7 @@ def _json_default(value):
 
 def main():
     db_host = os.environ["DB_HOST"]
-    db_port = int(os.environ.get("DB_PORT", "3307"))
+    db_port = int(os.environ.get("DB_PORT", "3306"))
     db_name = os.environ["DB_NAME"]
     db_user = os.environ["DB_USER"]
     db_password = os.environ["DB_PASSWORD"]

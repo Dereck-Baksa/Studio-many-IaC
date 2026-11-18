@@ -35,14 +35,14 @@ Defina as variáveis de conexão e o destino:
 
 ```powershell
 $env:DB_HOST = "endereco-do-mysql"
-$env:DB_PORT = "3307"
+$env:DB_PORT = "3306"
 $env:DB_NAME = "studiomanydb"
 $env:DB_USER = "usuario-somente-leitura"
 $env:DB_PASSWORD = "senha"
 $env:S3_BUCKET = "nome-do-bucket-bronze"
 $env:S3_PREFIX = "sql-data"
 $env:AWS_REGION = "us-east-1"
-python .\lambda_function\ingestao_sql_s3.py
+python .\lambda_function\lambda_function.py
 ```
 
 O SDK da AWS usa a cadeia padrão de credenciais (por exemplo, perfil AWS CLI ou
@@ -57,4 +57,4 @@ existem; as demais tabelas requeridas pela dashboard são obrigatórias.
 
 O Terraform agenda a Lambda SQL cinco minutos após a hora cheia, para que a
 coleta termine antes dos Glue Jobs. A implantação da Lambda empacota
-`PyMySQL` junto ao handler `ingestao_sql_s3.lambda_handler`.
+`PyMySQL` junto ao handler `lambda_function.lambda_handler`.
