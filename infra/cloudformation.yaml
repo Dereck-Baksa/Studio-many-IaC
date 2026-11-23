@@ -36,6 +36,14 @@ Parameters:
     Type: String
     NoEcho: true
     Description: "Senha atual do MySQL"
+  BackupBucketName:
+    Type: String
+    Default: "estudio-essencia-backup"
+    Description: "Bucket S3 preexistente para os backups diarios"
+  BackupBucketRegion:
+    Type: String
+    Default: "us-east-1"
+    Description: "Regiao do bucket S3 de backup"
 
 Resources:
   # Usa o instance profile existente do ambiente (AWS Academy/LabRole)
@@ -373,7 +381,7 @@ Resources:
           done
 
           apt-get update -y
-          apt-get install -y ca-certificates curl python3
+          apt-get install -y ca-certificates curl awscli cron
 
           # Instala Docker via script oficial (mais robusto para cloud-init)
           curl -fsSL https://get.docker.com -o get-docker.sh
@@ -385,6 +393,7 @@ Resources:
 
           # Inicializa o Swarm
           docker swarm init --advertise-addr 10.0.1.10
+          docker node update --label-add backup_target=true "$(docker info --format '{{.Swarm.NodeID}}')"
 
           WORKER_TOKEN=$(docker swarm join-token worker -q)
           MANAGER_TOKEN=$(docker swarm join-token manager -q)
@@ -411,6 +420,11 @@ Resources:
             mysql:
               image: mysql:8.4
               restart: unless-stopped
+              command:
+                - "--server-id=1"
+                - "--log-bin=mysql-bin"
+                - "--binlog-format=ROW"
+                - "--binlog-expire-logs-seconds=604800"
               ports:
                 - "0.0.0.0:3306:3306"
               environment:
@@ -431,6 +445,10 @@ Resources:
                 studio-network:
                   aliases:
                     - mysql
+              deploy:
+                placement:
+                  constraints:
+                    - node.labels.backup_target == true
 
             rabbitmq:
               image: rabbitmq:4-management
@@ -452,6 +470,10 @@ Resources:
                 studio-network:
                   aliases:
                     - rabbitmq
+              deploy:
+                placement:
+                  constraints:
+                    - node.labels.backup_target == true
 
             waha:
               image: devlikeapro/waha:latest
@@ -615,6 +637,82 @@ Resources:
           # Reinicia o backend para que ele nasca com o banco ja disponivel
           docker service update --force essencia_studio-many-backend
 
+          # O script fonte e compactado para manter o UserData abaixo do limite de 16 KiB.
+          cat << 'BACKUP_CONFIG' > /etc/studio-many-backup.conf
+          bucket=${BackupBucketName}
+          region=${BackupBucketRegion}
+          BACKUP_CONFIG
+          chmod 600 /etc/studio-many-backup.conf
+          base64 --decode << 'BACKUP_PAYLOAD' | gzip -dc > /usr/local/sbin/backup-diario.sh
+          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
+          bv4bazmqvD8uAAA=
+          BACKUP_PAYLOAD
+          chmod 700 /usr/local/sbin/backup-diario.sh
+          cat << 'BACKUP_CRON' > /etc/cron.d/studio-many-backup
+          CRON_TZ=America/Sao_Paulo
+          0 2 * * * root /usr/local/sbin/backup-diario.sh >> /var/log/backup-diario.log 2>&1
+          BACKUP_CRON
+          chmod 644 /etc/cron.d/studio-many-backup
+          cat << 'BACKUP_LOGROTATE' > /etc/logrotate.d/studio-many-backup
+          /var/log/backup-diario.log {
+              weekly
+              rotate 13
+              compress
+              missingok
+              notifempty
+          }
+          BACKUP_LOGROTATE
+          systemctl enable --now cron
           # CONFIGURACAO DO SFTP CHROOTED
           mkdir -p /srv/urubu/data
           chown root:root /srv/urubu
