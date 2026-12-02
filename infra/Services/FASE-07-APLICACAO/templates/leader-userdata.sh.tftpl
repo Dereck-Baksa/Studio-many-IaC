@@ -1,0 +1,290 @@
+#!/bin/bash
+set -e
+export DEBIAN_FRONTEND=noninteractive
+
+# Aguarda atualizacoes automatizadas do sistema
+while fuser /var/lib/apt/lists/lock >/dev/null 2>&1 || fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1; do
+  sleep 5
+done
+
+apt-get update -y
+apt-get install -y ca-certificates curl python3
+
+# Instala Docker via script oficial (mais robusto para cloud-init)
+curl -fsSL https://get.docker.com -o get-docker.sh
+sh get-docker.sh
+rm get-docker.sh
+
+usermod -aG docker ubuntu
+systemctl enable --now docker
+
+# Inicializa o Swarm
+docker swarm init --advertise-addr ${leader_private_ip}
+
+WORKER_TOKEN=$(docker swarm join-token worker -q)
+MANAGER_TOKEN=$(docker swarm join-token manager -q)
+
+# Prepara o diretorio HTTP
+mkdir -p /tmp/web
+echo "WORKER_TOKEN=$WORKER_TOKEN" > /tmp/web/tokens.txt
+echo "MANAGER_TOKEN=$MANAGER_TOKEN" >> /tmp/web/tokens.txt
+
+# Inicia servidor HTTP temporario para repassar tokens
+cd /tmp/web
+nohup python3 -m http.server ${swarm_token_port} > /dev/null 2>&1 &
+SERVER_PID=$!
+(sleep 1800 && kill -9 $SERVER_PID) &
+
+# Criar rede overlay global compartilhada entre os composites
+docker network create --driver overlay --attachable app-network 2>/dev/null || true
+
+mkdir -p /opt/rabbitmq
+cat << 'EOF' > /opt/rabbitmq/docker-compose.yml
+version: '3.8'
+
+services:
+  mysql:
+    image: ${mysql_image}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3306:3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: "${mysql_root_password}"
+      MYSQL_DATABASE: "${mysql_database}"
+      MYSQL_USER: "${mysql_user}"
+      MYSQL_PASSWORD: "${mysql_password}"
+      TZ: America/Sao_Paulo
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root -p${mysql_root_password} --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    networks:
+      studio-network:
+        aliases:
+          - mysql
+
+  rabbitmq:
+    image: ${rabbitmq_image}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5672:5672"
+      - "0.0.0.0:15672:15672"
+    environment:
+      RABBITMQ_DEFAULT_USER: "${rabbitmq_user}"
+      RABBITMQ_DEFAULT_PASS: "${rabbitmq_password}"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      studio-network:
+        aliases:
+          - rabbitmq
+
+  waha:
+    image: ${waha_image}
+    restart: unless-stopped
+    ports:
+      - "0.0.0.0:3000:3000"
+    environment:
+      # Desativa toda a autenticacao (demo / "tudo liberado")
+      WAHA_API_KEY: ""
+      WAHA_NO_API_KEY: "True"
+      WHATSAPP_API_KEY: ""
+      WHATSAPP_API_KEY_EXCLUDE_PATH: "health,ping"
+      WAHA_DASHBOARD_USERNAME: admin
+      WAHA_DASHBOARD_PASSWORD: ""
+      WAHA_DASHBOARD_NO_PASSWORD: "True"
+      WHATSAPP_SWAGGER_PASSWORD: ""
+      WHATSAPP_SWAGGER_NO_PASSWORD: "True"
+      WAHA_PRINT_QR: "true"
+      WHATSAPP_DEFAULT_ENGINE: NOWEB
+      WHATSAPP_START_SESSION: "${waha_session}"
+      WHATSAPP_RESTART_ALL_SESSIONS: "True"
+      TZ: America/Sao_Paulo
+    volumes:
+      - waha_instances:/app/.sessions
+    networks:
+      studio-network:
+        aliases:
+          - waha
+
+  studio-essencia-backend:
+    image: "${backend_image}"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/swagger-ui.html"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    ports:
+      - "0.0.0.0:8080:8080"
+    environment:
+      SPRING_DATASOURCE_URL: "jdbc:mysql://essencia_mysql:3306/${mysql_database}?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=America/Sao_Paulo"
+      SPRING_DATASOURCE_DRIVER_CLASS_NAME: com.mysql.cj.jdbc.Driver
+      SPRING_DATASOURCE_USERNAME: "${mysql_user}"
+      SPRING_DATASOURCE_PASSWORD: "${mysql_password}"
+      SPRING_JPA_DDL_AUTO: "none"
+      SPRING_SQL_INIT_MODE: "always"
+      SPRING_SQL_INIT_DATA_LOCATIONS: "classpath:db/init.sql"
+      JWT_SECRET: "${jwt_secret}"
+      JWT_VALIDITY: "${jwt_validity}"
+      GOOGLE_CLIENT_ID: "${google_client_id}"
+      GOOGLE_CLIENT_SECRET: "${google_client_secret}"
+      RABBITMQ_HOST: essencia_rabbitmq
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USERNAME: "${rabbitmq_user}"
+      RABBITMQ_PASSWORD: "${rabbitmq_password}"
+      CORS_ALLOWEDORIGINS: "${cors_placeholder}"
+      TZ: "America/Sao_Paulo"
+      JAVA_TOOL_OPTIONS: "-Duser.timezone=America/Sao_Paulo -XX:MaxRAMPercentage=60 -XX:MaxRAM=512m"
+    volumes:
+      - backend_uploads:/app/uploads
+    deploy:
+      resources:
+        limits:
+          memory: 1536M
+    depends_on:
+      - mysql
+    networks:
+      studio-network:
+        aliases:
+          - studio-essencia-backend
+
+  studio-essencia-actions-service:
+    image: "${worker_image}"
+    restart: unless-stopped
+    environment:
+      RABBITMQ_HOST: essencia_rabbitmq
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USERNAME: "${rabbitmq_user}"
+      RABBITMQ_PASSWORD: "${rabbitmq_password}"
+      WAHA_API_URL: http://essencia_waha:3000
+      WAHA_API_KEY: "${waha_api_key}"
+      WAHA_SESSION: "${waha_session}"
+      WHATSAPP_PROVIDER: "${whatsapp_provider}"
+      EMAIL_PROVIDER: "${email_provider}"
+      EMAIL_FROM: "${email_from}"
+      MAIL_HOST: "${mail_host}"
+      MAIL_PORT: "${mail_port}"
+      MAIL_USERNAME: "${mail_username}"
+      MAIL_PASSWORD: "${mail_password}"
+      JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=60 -XX:MaxRAM=300m"
+    deploy:
+      resources:
+        limits:
+          memory: 400M
+    depends_on:
+      - rabbitmq
+      - waha
+    networks:
+      - studio-network
+
+  studio-essencia-front:
+    image: "${front_image}"
+    restart: unless-stopped
+    ports:
+      - "0.0.0.0:80:80"
+    environment:
+      API_BASE_URL: "http://localhost:8080"
+      GOOGLE_CLIENT_ID: "${google_client_id}"
+    depends_on:
+      - studio-essencia-backend
+    networks:
+      - studio-network
+
+volumes:
+  mysql_data:
+  rabbitmq_data:
+  waha_instances:
+  backend_uploads:
+
+networks:
+  studio-network:
+    driver: overlay
+    attachable: true
+EOF
+
+# Aguarda o cluster Swarm estar pronto
+sleep 15
+
+# Garante que a rede overlay exista
+docker network inspect studio-network >/dev/null 2>&1 || docker network create --driver overlay --attachable studio-network
+
+# Remove stacks antigas caso existam
+docker stack rm essencia 2>/dev/null || true
+docker stack rm rabbitmq 2>/dev/null || true
+sleep 20
+
+# Descobre o IP publico da instancia via IMDSv2 (com retry, pois o EIP pode ser associado depois)
+PUB_IP=""
+for i in $(seq 1 30); do
+  IMDS_TOKEN=$(curl -s -X PUT --connect-timeout 2 "http://169.254.169.254/latest/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 300" || true)
+  if [ -n "$IMDS_TOKEN" ]; then
+    PUB_IP=$(curl -fsS --connect-timeout 2 -H "X-aws-ec2-metadata-token: $IMDS_TOKEN" http://169.254.169.254/latest/meta-data/public-ipv4 || true)
+  else
+    PUB_IP=$(curl -fsS --connect-timeout 2 http://169.254.169.254/latest/meta-data/public-ipv4 || true)
+  fi
+  if [ -n "$PUB_IP" ]; then break; fi
+  sleep 5
+done
+if [[ "$PUB_IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  ORIGIN="http://$${!PUB_IP},http://$${!PUB_IP}:8080"
+else
+  ORIGIN="http://localhost:5173"
+fi
+sed -i "s|CORS_ALLOWEDORIGINS: \"${cors_placeholder}\"|CORS_ALLOWEDORIGINS: \"$${!ORIGIN}\"|g" /opt/rabbitmq/docker-compose.yml || true
+sed -i "s|API_BASE_URL: \"http://localhost:8080\"|API_BASE_URL: \"http://$${!PUB_IP}:8080\"|g" /opt/rabbitmq/docker-compose.yml || true
+
+# Executa o deploy da stack completa
+docker stack deploy --with-registry-auth -c /opt/rabbitmq/docker-compose.yml essencia
+
+# Aguarda o MySQL estar REALMENTE pronto (ping dentro do proprio container do banco)
+for i in $(seq 1 60); do
+  CID=$(docker ps -qf name=essencia_mysql | head -n1)
+  if [ -n "$CID" ] && docker exec "$CID" mysqladmin ping -h 127.0.0.1 -u root -p"${mysql_root_password}" --silent 2>/dev/null; then
+    break
+  fi
+  sleep 5
+done
+# Reinicia o backend para que ele nasca com o banco ja disponivel
+docker service update --force essencia_studio-essencia-backend
+
+# CONFIGURACAO DO SFTP CHROOTED
+mkdir -p /srv/urubu/data
+chown root:root /srv/urubu
+chmod 755 /srv/urubu
+
+useradd -m -d /srv/urubu/data -s /usr/sbin/nologin urubu_sftp || true
+chown -R urubu_sftp:urubu_sftp /srv/urubu/data
+
+# Gera a chave SSH para acesso SFTP caso nao exista
+ssh-keygen -t ed25519 -f /root/urubusftp -N "" -C "urubu-sftp-key"
+mkdir -p /srv/urubu/data/.ssh
+cat /root/urubusftp.pub > /srv/urubu/data/.ssh/authorized_keys
+chown -R urubu_sftp:urubu_sftp /srv/urubu/data/.ssh
+chmod 700 /srv/urubu/data/.ssh
+chmod 600 /srv/urubu/data/.ssh/authorized_keys
+
+# Atualiza a configuracao do OpenSSH
+cat << 'EOF' >> /etc/ssh/sshd_config
+
+Match User urubu_sftp
+    ForceCommand internal-sftp
+    ChrootDirectory /srv/urubu
+    PermitTTY no
+    X11Forwarding no
+    AllowTcpForwarding no
+    AuthorizedKeysFile /srv/urubu/data/.ssh/authorized_keys
+EOF
+
+systemctl daemon-reload || true
+systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null || true

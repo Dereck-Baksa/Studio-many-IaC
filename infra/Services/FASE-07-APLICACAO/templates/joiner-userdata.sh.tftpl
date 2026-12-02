@@ -1,0 +1,27 @@
+#!/bin/bash
+set -e
+export DEBIAN_FRONTEND=noninteractive
+
+# Aguarda atualizacoes automatizadas do sistema
+while fuser /var/lib/apt/lists/lock >/dev/null 2>&1 || fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1; do
+  sleep 5
+done
+
+apt-get update -y
+apt-get install -y ca-certificates curl
+
+# Instala Docker via script oficial (mais robusto para cloud-init)
+curl -fsSL https://get.docker.com -o get-docker.sh
+sh get-docker.sh
+rm get-docker.sh
+
+usermod -aG docker ubuntu
+systemctl enable --now docker
+docker version > /dev/null 2>&1 || true
+sleep 5
+docker info > /dev/null 2>&1 || true
+
+until curl -s http://${leader_private_ip}:${swarm_token_port}/tokens.txt -o /tmp/tokens.txt; do sleep 5; done
+
+source /tmp/tokens.txt
+docker swarm join --token ${token_env} ${leader_private_ip}:2377
