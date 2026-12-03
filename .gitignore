@@ -1,0 +1,10 @@
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+crash.*.log
+
+# Variaveis de ambiente com segredos — nunca commitar
+*.tfvars
+*.tfvars.json

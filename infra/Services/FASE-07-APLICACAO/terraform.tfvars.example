@@ -1,0 +1,24 @@
+# Copie para terraform.tfvars e preencha. NUNCA commite terraform.tfvars.
+
+region            = "us-east-1"
+name_prefix       = "dev-Essencia"
+instance_type     = "t3.large"
+root_volume_gb    = 30
+iam_instance_profile = "LabInstanceProfile"
+leader_private_ip = "10.0.1.10"
+vpc_cidr          = "10.0.0.0/20"
+
+# Aplicacao
+google_client_id  = "SEU_GOOGLE_CLIENT_ID.apps.googleusercontent.com"
+email_from        = "seu-email@gmail.com"
+mail_username     = "seu-email@gmail.com"
+waha_session      = "default"
+
+# Segredos
+mysql_root_password = "TROQUE-MIM"
+mysql_password      = "TROQUE-MIM"
+rabbitmq_password   = "TROQUE-MIM"
+jwt_secret          = "TROQUE-MIM"
+google_client_secret = "GOCSPX-TROQUE-MIM"
+mail_password       = "SUA-SENHA-DE-APP-GMAIL"
+waha_api_key        = "admin"
